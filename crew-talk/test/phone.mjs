@@ -110,6 +110,21 @@ try {
   assert.equal(count(), 2);
   step('foreman recording and sending survive lost signal and a reload');
 
+  await F.waitForFunction(() => document.querySelector('nav .dot')?.textContent === '1', null, { timeout: 15000 });
+  await F.click('#tab-log'); await F.getByText('✓ Luis: Got it').first().waitFor(); await F.getByText('Where is the key to the truck?').waitFor();
+  await F.locator('nav .dot').waitFor({ state: 'detached' });
+  await F.locator('.question').scrollIntoViewIfNeeded(); await F.shot('14-log');
+  const [file] = await Promise.all([F.waitForEvent('download'), F.evaluate(() => { navigator.canShare = () => false; document.querySelector('#pdf').click(); })]);
+  assert.match(file.suggestedFilename(), /^message-log-.*\.pdf$/); if (shots) await file.saveAs(`${shots}/log.pdf`);
+  const [audio] = await Promise.all([F.waitForResponse(/\/audio$/), F.getByRole('button', { name: 'Play' }).click()]);
+  assert.ok([200, 206].includes(audio.status()));
+  await F.getByRole('button', { name: 'Reply' }).click(); await F.getByText('Reply: Luis').waitFor();
+  await F.hold('#record', 1200); await F.mouse.up(); await F.waitForSelector('#original');
+  assert.equal((await F.textContent('#send')).trim(), 'Send to Luis');
+  await F.getByRole('button', { name: 'Back' }).click(); await F.getByRole('button', { name: 'Review and send' }).waitFor();
+  await F.getByRole('button', { name: 'Delete' }).click(); await F.getByRole('button', { name: 'Tap again to delete' }).click(); await F.getByRole('button', { name: 'Review and send' }).waitFor({ state: 'detached' });
+  step('question badge, log, PDF, playback and reply');
+
   await F.hold('#record', 50); await F.mouse.up(); await F.getByText('Hold the button while you talk').waitFor();
   const small = await F.evaluate(() => [...document.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height < 48).map((b) => b.textContent));
   assert.deepEqual(small, []);

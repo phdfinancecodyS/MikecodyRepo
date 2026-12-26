@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { clearSession, linkToken, rateLimit, readSession, same, setSession, sha256 } from './auth.js';
 import { audioExt, UnusableInput } from './ai.js';
 import { createJobs, workerLink } from './jobs.js';
+import { readLog, writePdf } from './log.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_TEXT = 2000;
@@ -127,6 +128,30 @@ export function createApp({ cfg, db, ai, sms }) {
     });
     jobs.kick();
     res.status(201).json(sentInfo(b.id));
+  });
+
+  const daysOf = (req) => { const d = Number(req.query.days ?? 7); if (![0, 1, 7, 30].includes(d)) throw new Bad('bad_days'); return d; };
+  foreman.get('/log', (req, res) => {
+    const log = readLog(db, daysOf(req));
+    if (cfg.smsMode !== 'live') for (const m of log) for (const r of m.recipients) r.testLink = workerLink(cfg, r.id);
+    res.json(log);
+  });
+  foreman.get('/log.pdf', (req, res) => {
+    const days = daysOf(req), lang = req.query.lang === 'es' ? 'es' : 'en';
+    let tz = String(req.query.tz || 'UTC');
+    try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { tz = 'UTC'; }
+    res.type('application/pdf').attachment(`message-log-${new Date().toLocaleDateString('sv-SE', { timeZone: tz })}.pdf`);
+    writePdf(res, { company: cfg.company, log: readLog(db, days), days, tz, lang, testTexting: cfg.smsMode !== 'live' });
+  });
+  foreman.get('/questions/:id/audio', (req, res) => {
+    const q = db.prepare('SELECT file, mime FROM questions WHERE id=?').get(req.params.id);
+    if (!q) throw new Bad('not_found', 404);
+    res.sendFile(q.file, { root: path.join(cfg.dataDir, 'questions'), headers: { 'Content-Type': q.mime }, cacheControl: false });
+  });
+  foreman.post('/recipients/:id/retry', (req, res) => {
+    db.prepare(`UPDATE recipients SET sms_status='queued', sms_attempts=0, sms_next_at=0 WHERE id=? AND sms_status='failed'`).run(req.params.id);
+    jobs.kick();
+    res.json({ ok: true });
   });
 
   // ---------- Worker (private link, no password) ----------

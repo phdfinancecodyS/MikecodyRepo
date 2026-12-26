@@ -2,6 +2,9 @@ import { ApiError, api, createQueue, el, holdToRecord, items, langName, time, uu
 
 const T = {
   en: {
+    log: 'Log', d1: '24 hours', d7: '7 days', d30: '30 days', d0: 'All', pdf: 'Save as PDF', making: 'Making PDF…', logEmpty: 'No messages here yet.', logOld: 'No signal. Showing the last saved log.',
+    gotIt: 'Got it', received: 'received', notConfirmed: 'Not confirmed', smsQueued: 'text is on its way', smsFailed: 'text failed', retry: 'Text again', expired: 'link expired',
+    question: 'asks', qWork: 'Question received. Translating…', qAudio: 'Could not turn this into text. Listen to it.', play: '▶ Play', reply: 'Reply', playFail: 'Could not play it. Check your signal.',
     talk: 'Talk', crew: 'Crew', hold: 'Hold to talk', starting: 'Starting mic…', recording: 'Talk now… let go when done',
     name: 'Your name', passcode: 'Passcode', signIn: 'Sign in', signOut: 'Sign out', wrong_passcode: 'Wrong passcode.', too_many: 'Too many tries. Wait a few minutes.', need_name: 'Enter a name.',
     offline: 'No signal. Try again in a moment.', other: 'Something went wrong. Try again.',
@@ -16,6 +19,9 @@ const T = {
     short: 'Hold the button while you talk.', ready: 'Mic is ready. Hold the button and talk.', blocked: 'The microphone is blocked. Allow it in your phone settings.', unsupported: 'This browser cannot record. Use Safari or Chrome.',
   },
   es: {
+    log: 'Registro', d1: '24 horas', d7: '7 días', d30: '30 días', d0: 'Todo', pdf: 'Guardar PDF', making: 'Creando PDF…', logEmpty: 'Aún no hay mensajes.', logOld: 'Sin señal. Se muestra el último registro guardado.',
+    gotIt: 'Entendido', received: 'recibido', notConfirmed: 'Sin confirmar', smsQueued: 'texto en camino', smsFailed: 'texto falló', retry: 'Enviar otra vez', expired: 'enlace vencido',
+    question: 'pregunta', qWork: 'Pregunta recibida. Traduciendo…', qAudio: 'No se pudo pasar a texto. Escúchala.', play: '▶ Oír', reply: 'Responder', playFail: 'No se pudo oír. Revisa tu señal.',
     talk: 'Hablar', crew: 'Equipo', hold: 'Mantén presionado para hablar', starting: 'Abriendo micrófono…', recording: 'Habla ahora… suelta al terminar',
     name: 'Tu nombre', passcode: 'Clave', signIn: 'Entrar', signOut: 'Salir', wrong_passcode: 'Clave incorrecta.', too_many: 'Demasiados intentos. Espera unos minutos.', need_name: 'Escribe un nombre.',
     offline: 'Sin señal. Intenta en un momento.', other: 'Algo salió mal. Intenta otra vez.',
@@ -38,6 +44,7 @@ const saved = (k) => { try { return JSON.parse(localStorage[k] ?? 'null'); } cat
 
 let me = saved('me'), crew = saved('crew') ?? [], mine = [], screen = me ? 'talk' : 'login';
 let draft = null, sentResult = null, netError = null;
+let log = saved('log') ?? [], days = 7, logStale = false, replyTo = null;
 
 let toastTimer;
 function toast(s, ms = 6000) { toastBox.textContent = s; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastBox.textContent = ''; }, ms); }
@@ -77,7 +84,7 @@ const queue = createQueue({
 });
 async function refresh() { mine = (await items.all()).filter((i) => ['recording', 'message'].includes(i.kind)); if (['talk', 'sent'].includes(screen)) render(); }
 
-function signedOut() { me = null; delete localStorage.me; screen = 'login'; render(); }
+function signedOut() { me = null; for (const k of ['me', 'crew', 'log']) delete localStorage[k]; crew = []; log = []; screen = 'login'; render(); }
 async function loadCrew() {
   try { crew = await api('/api/workers'); localStorage.crew = JSON.stringify(crew); if (['crew', 'review'].includes(screen) && !typing()) render(); }
   catch (e) { if (e.status === 401) signedOut(); }
@@ -91,7 +98,7 @@ const recBtn = el('button', { class: 'rec round', id: 'record' });
 holdToRecord(recBtn, {
   onState: (s) => { recState = s; paintRec(); if (s === 'idle') render(); },
   onHint: (h) => toast(t()[h]),
-  onDone: ({ audio, mime, at }) => { netError = null; queue.add({ id: uuid(), kind: 'recording', audio, mime, at }); },
+  onDone: ({ audio, mime, at }) => { netError = null; queue.add({ id: uuid(), kind: 'recording', audio, mime, at, workerIds: replyTo ? [replyTo.workerId] : [] }); replyTo = null; },
 });
 function paintRec() {
   recBtn.textContent = { idle: t().hold, starting: t().starting, recording: t().recording }[recState];
@@ -117,7 +124,7 @@ function talkScreen() {
       el('div', { class: 'row' }, el('span', { class: 'soft' }, time(i.at, ui)), discard(i)));
   });
   paintRec();
-  return [el('main', {}, notices(), cards), el('div', { class: 'talkdock' }, recBtn), tabs()];
+  return [el('main', {}, notices(), replyTo && el('section', { class: 'card row' }, el('h2', {}, `${s.reply}: ${replyTo.name}`), el('button', { class: 'plain', onclick: () => { replyTo = null; render(); } }, s.back)), cards), el('div', { class: 'talkdock' }, recBtn), tabs()];
 }
 const notices = () => (me?.demo || me?.testTexting) && el('p', { class: 'note' }, [me.testTexting && t().testing, me.demo && t().demo].filter(Boolean).join(' '));
 
@@ -199,6 +206,70 @@ function sentScreen() {
   ];
 }
 
+// ---------- Log ----------
+// Things the foreman must notice: new questions and texts that failed.
+const alertsIn = (l) => l.flatMap((m) => m.recipients.flatMap((r) => [...r.questions.filter((q) => q.status !== 'processing').map((q) => q.id), ...(r.sms === 'failed' ? [`text:${r.id}`] : [])]));
+const seen = () => new Set(saved('seen') ?? []);
+const unseen = () => { const s = seen(); return alertsIn(log).filter((id) => !s.has(id)); };
+
+async function loadLog() {
+  if (!me) return;
+  const asked = days;
+  try {
+    const fresh = await api(`/api/log?days=${asked}`);
+    if (asked !== days) return;
+    const before = JSON.stringify([log, logStale, unseen()]);
+    log = fresh; logStale = false;
+    try { localStorage.log = JSON.stringify(log.slice(0, 100)); } catch {}
+    if (screen === 'log' && !document.hidden) localStorage.seen = JSON.stringify([...new Set([...seen(), ...alertsIn(log)])].slice(-1000));
+    if (JSON.stringify([log, logStale, unseen()]) === before) return;
+  } catch (e) { if (e.status === 401) return signedOut(); if (logStale) return; logStale = true; }
+  if (['log', 'talk'].includes(screen)) render();
+}
+setInterval(() => { if (!document.hidden) loadLog(); }, 10_000);
+
+let playing = null;
+async function play(id) {
+  playing?.pause();
+  try { playing = new Audio(`/api/questions/${id}/audio`); await playing.play(); } catch { toast(t().playFail); }
+}
+async function savePdf(btn) {
+  btn.disabled = true; btn.textContent = t().making;
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const blob = await (await api(`/api/log.pdf?days=${days}&lang=${ui}&tz=${encodeURIComponent(tz)}`, { raw: true, timeout: 60_000 })).blob();
+    const file = new File([blob], `message-log-${new Date().toLocaleDateString('sv-SE')}.pdf`, { type: 'application/pdf' });
+    const download = () => { const a = el('a', { href: URL.createObjectURL(blob), download: file.name }); document.body.append(a); a.click(); a.remove(); };
+    // On phones, the share sheet can save, print or email it.
+    if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] }).catch((e) => { if (e.name !== 'AbortError') download(); });
+    else download();
+  } catch (e) { toast(explain(e)); }
+  btn.disabled = false; btn.textContent = t().pdf;
+}
+
+function logScreen() {
+  const s = t();
+  const both = (m, big) => { const o = m.sourceLang === 'en' ? 'es' : 'en'; return el('div', { class: 'two' },
+    el('div', {}, el('p', { class: 'label' }, `${langName[m.sourceLang]} · ${s.original}`), el('p', { class: big, lang: m.sourceLang }, m.original)),
+    el('div', {}, el('p', { class: 'label' }, `${langName[o]} · ${s.translated}`), el('p', { class: big, lang: o }, m.translation))); };
+  const person = (r) => [
+    r.confirmedAt
+      ? el('p', { class: 'ok' }, `✓ ${r.name}: ${s.gotIt}, ${time(r.confirmedAt, ui)}${r.confirmReceivedAt - r.confirmedAt > 120_000 ? ` (${s.received} ${time(r.confirmReceivedAt, ui)})` : ''}`)
+      : el('p', { class: 'bad' }, `${r.name}: ${s.notConfirmed}${r.sms === 'queued' ? `, ${s.smsQueued}` : r.sms === 'failed' ? `, ${s.smsFailed}` : r.expiresAt < Date.now() ? `, ${s.expired}` : ''}`),
+    r.sms === 'failed' && r.expiresAt > Date.now() && el('button', { onclick: async () => { try { await api(`/api/recipients/${r.id}/retry`, { method: 'POST' }); loadLog(); } catch (e) { toast(explain(e)); } } }, `${s.retry}: ${r.name}`),
+    r.testLink && r.expiresAt > Date.now() && el('a', { class: 'btn', href: r.testLink, target: '_blank', rel: 'noopener' }, `${s.openAs} ${r.name}`),
+    r.questions.map((q) => el('div', { class: 'question' }, el('p', { class: 'label' }, `${r.name} ${s.question} · ${time(q.askedAt, ui)}`),
+      q.status === 'ready' ? both(q, 'other') : el('p', {}, q.status === 'failed' ? s.qAudio : s.qWork),
+      el('div', { class: 'row' }, el('button', { onclick: () => play(q.id) }, s.play),
+        crew.some((w) => w.id === r.workerId) && el('button', { onclick: () => { replyTo = r; go('talk'); } }, s.reply)))),
+  ];
+  const pdf = el('button', { class: 'big', id: 'pdf', onclick: () => savePdf(pdf) }, s.pdf);
+  return [el('main', {}, logStale && el('p', { class: 'note' }, s.logOld),
+    el('div', { class: 'days' }, [1, 7, 30, 0].map((d) => el('button', { 'aria-pressed': String(d === days), onclick: () => { days = d; render(); loadLog(); } }, s[`d${d}`]))),
+    log.length ? log.map((m) => el('section', { class: 'card' }, el('p', { class: 'label' }, `${time(m.sentAt, ui)} · ${m.foreman}`), both(m, 'other'), m.recipients.map(person))) : el('p', { class: 'soft' }, s.logEmpty)),
+  el('div', { class: 'dock' }, pdf), tabs()];
+}
+
 // ---------- Crew ----------
 function crewScreen() {
   const s = t();
@@ -223,7 +294,7 @@ function loginScreen() {
     try {
       await api('/api/login', { method: 'POST', json: { name: name.value, passcode: pass.value } });
       localStorage.name = name.value;
-      await loadMe(); await loadCrew(); go('talk'); refresh(); queue.drain();
+      await loadMe(); await loadCrew(); go('talk'); loadLog(); refresh(); queue.drain();
     } catch (err) { toast(explain(err)); }
   } }, el('label', {}, s.name, name), el('label', {}, s.passcode, pass), el('button', { class: 'big go' }, s.signIn)))];
 }
@@ -231,14 +302,15 @@ async function loadMe() { me = await api('/api/me'); localStorage.me = JSON.stri
 
 const langHeader = () => el('header', {}, el('div', {}, el('h1', {}, me?.company ?? 'Crew Talk'), me && el('p', {}, me.name)),
   el('button', { onclick: () => { ui = ui === 'en' ? 'es' : 'en'; localStorage.ui = ui; render(); } }, langName[ui === 'en' ? 'es' : 'en']));
-const tabs = () => el('nav', {}, ['talk', 'crew'].map((k) => el('button', { 'aria-current': screen === k && 'page', onclick: () => { go(k); if (k === 'crew') loadCrew(); } }, t()[k])));
+const tabs = () => { const n = unseen().length; return el('nav', {}, ['talk', 'log', 'crew'].map((k) => el('button', { 'aria-current': screen === k && 'page', id: `tab-${k}`,
+  onclick: () => { replyTo = null; go(k); if (k === 'crew') loadCrew(); if (k === 'log') loadLog(); } }, t()[k], k === 'log' && n > 0 && el('span', { class: 'dot' }, String(n))))); };
 
 function render() {
   if (recState !== 'idle' && recBtn.isConnected) return; // never move the button under a thumb
   document.documentElement.lang = ui;
   const scroll = app.querySelector('main')?.scrollTop ?? 0;
-  const parts = { login: loginScreen, talk: talkScreen, review: reviewScreen, sent: sentScreen, crew: crewScreen }[screen]();
-  app.replaceChildren(...(screen === 'talk' || screen === 'crew' ? [langHeader()] : []), ...parts);
+  const parts = { login: loginScreen, talk: talkScreen, review: reviewScreen, sent: sentScreen, crew: crewScreen, log: logScreen }[screen]();
+  app.replaceChildren(...(['talk', 'crew', 'log'].includes(screen) ? [langHeader()] : []), ...parts);
   app.querySelector('main').scrollTop = scroll;
 }
 
@@ -246,7 +318,7 @@ render();
 await refresh();
 if (me) {
   loadMe().then(() => { if (screen === 'talk') render(); }).catch((e) => { if (e.status === 401) signedOut(); });
-  loadCrew();
+  loadCrew(); loadLog();
   queue.drain();
 }
 addEventListener('online', () => { netError = null; if (draft?.stale) retranslate(draft); refresh(); });

@@ -60,3 +60,11 @@ a.btn { display: flex; align-items: center; justify-content: center; text-decora
 .row button { flex: none; }
 .dock .rec { font-size: 1.15rem; min-height: 72px; }
 @media (max-width: 350px) { .said { font-size: 1.25rem; } .rec.round { font-size: 1.25rem; } }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.two .other { font-size: 1rem; hyphens: auto; }
+.question { border-left: 6px solid var(--hi); padding: 4px 0 4px 12px; display: flex; flex-direction: column; gap: 8px; }
+.question .row button { flex: 1; }
+.days { display: flex; gap: 6px; }
+.days button { flex: 1; padding: 6px 2px; font-size: .9rem; border-color: var(--line); }
+.days button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #fff; }
+nav button { padding: 6px; }
